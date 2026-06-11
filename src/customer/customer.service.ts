@@ -1,4 +1,8 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { PrismaService } from '../common';
 import { Prisma } from '../generated/prisma/client';
 import type { CreateCustomerDto } from './customer.schema';
@@ -16,7 +20,9 @@ export class CustomerService {
   }
 
   async findOne(userId: string, id: string) {
-    const customer = await this.prisma.customer.findFirst({ where: { id, userId } });
+    const customer = await this.prisma.customer.findFirst({
+      where: { id, userId },
+    });
     if (!customer) {
       throw new NotFoundException(`Customer ${id} not found`);
     }
@@ -31,7 +37,9 @@ export class CustomerService {
         error instanceof Prisma.PrismaClientKnownRequestError &&
         error.code === 'P2002'
       ) {
-        throw new ConflictException(`A customer named "${dto.name}" already exists`);
+        throw new ConflictException(
+          `A customer named "${dto.name}" already exists`,
+        );
       }
       throw error;
     }
@@ -62,7 +70,9 @@ export class CustomerService {
     });
     if (byName) return byName.id;
 
-    const created = await this.prisma.customer.create({ data: { userId, ...party } });
+    const created = await this.prisma.customer.create({
+      data: { userId, ...party },
+    });
     return created.id;
   }
 }

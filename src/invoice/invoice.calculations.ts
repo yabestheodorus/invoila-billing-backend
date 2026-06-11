@@ -33,6 +33,11 @@ export function computePortions(
   total: number,
   baseDue: Date,
 ): Portion[] {
+  // One-time → a single invoice that bills the whole order.
+  if (schedule.type === 'one_time') {
+    return [{ seq: 1, label: 'One-time', amount: total, dueDate: baseDue }];
+  }
+
   if (schedule.type === 'recurring') {
     // Open-ended: issue the first occurrence now (future ones need a scheduler).
     return [
@@ -76,14 +81,24 @@ export function computePortions(
 
 /** The billing_schedules row for a (non-one-time) schedule. */
 export function buildScheduleData(
-  schedule: CreateInvoiceDto['schedule'],
+  dto: CreateInvoiceDto,
   userId: string,
-  total: number,
+  totals: { subtotal: number; discountAmount: number; total: number },
 ): Prisma.BillingScheduleCreateInput {
+  const { schedule } = dto;
   const base: Prisma.BillingScheduleCreateInput = {
     userId,
     type: schedule.type,
-    total: BigInt(total),
+    total: BigInt(totals.total),
+    // Original order snapshot — rendered on every child invoice's document.
+    subtotalAmount: BigInt(totals.subtotal),
+    discountPct: dto.discountPct,
+    discountAmount: BigInt(totals.discountAmount),
+    itemsSnapshot: dto.items.map((i) => ({
+      description: i.description,
+      qty: i.qty,
+      price: i.price,
+    })),
   };
 
   if (schedule.type === 'recurring') {
@@ -104,7 +119,11 @@ export function buildScheduleData(
 }
 
 /** Advance `date` by `n` intervals (used to space installment due dates). */
-function addInterval(date: Date, n: number, interval: 'weekly' | 'monthly'): Date {
+function addInterval(
+  date: Date,
+  n: number,
+  interval: 'weekly' | 'monthly',
+): Date {
   const d = new Date(date);
   if (interval === 'weekly') d.setDate(d.getDate() + 7 * n);
   else d.setMonth(d.getMonth() + n);

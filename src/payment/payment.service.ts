@@ -8,8 +8,11 @@ import { PrismaService, snapshotName } from '../common';
 import { MidtransService } from '../common/midtrans/midtrans.service';
 import { MidtransAccountService } from '../midtrans-account/midtrans-account.service';
 import { Prisma, type Invoice } from '../generated/prisma/client';
-import { toInvoiceView } from '../invoice/invoice.mapper';
-import type { InvoiceView } from '../invoice/invoice.view';
+import {
+  invoiceDetailInclude,
+  toInvoiceDetail,
+} from '../invoice/invoice.mapper';
+import type { InvoiceDetailView } from '../invoice/invoice.view';
 import { toPaymentDetail, toPaymentView } from './payment.mapper';
 import type { MidtransNotification } from './midtrans-notification';
 
@@ -89,10 +92,9 @@ export class PaymentService {
    * invoice updates even without the server-to-server notification. Returns the
    * (possibly updated) invoice view.
    */
-  async syncByPayToken(payToken: string): Promise<InvoiceView> {
+  async syncByPayToken(payToken: string): Promise<InvoiceDetailView> {
     const invoice = await this.prisma.invoice.findUnique({
       where: { payToken },
-      include: { items: { orderBy: { sortOrder: 'asc' } } },
     });
     if (!invoice) {
       throw new NotFoundException('Invoice not found');
@@ -116,9 +118,10 @@ export class PaymentService {
 
     const fresh = await this.prisma.invoice.findUniqueOrThrow({
       where: { id: invoice.id },
-      include: { items: { orderBy: { sortOrder: 'asc' } } },
+      include: invoiceDetailInclude,
     });
-    return toInvoiceView(fresh);
+    // Drop the sibling list — public endpoint, don't expose other pay tokens.
+    return { ...toInvoiceDetail(fresh), billingSchedule: null };
   }
 
   /**

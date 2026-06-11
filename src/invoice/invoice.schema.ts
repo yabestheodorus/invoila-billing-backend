@@ -17,6 +17,7 @@ export const partySchema = z.object({
   // frontend partySchema, where the read-only "From" profile may have no postal.
   postal: z.string().optional(),
   country: z.string().min(1, 'Required'),
+  logoUrl: z.string().optional(),
 });
 
 export const itemSchema = z.object({

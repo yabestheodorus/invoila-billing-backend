@@ -15,20 +15,28 @@ import type {
   PartyView,
 } from './invoice.view';
 
-/** An invoice row with its line items (the minimum the mappers read). */
-type InvoiceRow = Prisma.InvoiceGetPayload<{ include: { items: true } }>;
+/** A plain invoice row (the scalar fields the mappers read). */
+type InvoiceRow = Prisma.InvoiceGetPayload<object>;
 
-/** A schedule with its child invoices (each with items) — for the detail view. */
+/** A schedule with its child invoices — for the detail view. */
 type ScheduleRow = Prisma.BillingScheduleGetPayload<{
-  include: { invoices: { include: { items: true } } };
+  include: { invoices: true };
 }>;
+
+/**
+ * The Prisma `include` for a full invoice detail: its schedule (items live there
+ * as JSON) with the sibling invoices. Single source of truth — reused by
+ * `findOne`, `findForPayment`, and the payment sync, so the three can't drift.
+ */
+export const invoiceDetailInclude = {
+  billingSchedule: {
+    include: { invoices: { orderBy: { seq: 'asc' } } },
+  },
+} satisfies Prisma.InvoiceInclude;
 
 /** The full detail row: invoice + items + its schedule (with siblings). */
 type DetailRow = Prisma.InvoiceGetPayload<{
-  include: {
-    items: true;
-    billingSchedule: { include: { invoices: { include: { items: true } } } };
-  };
+  include: typeof invoiceDetailInclude;
 }>;
 
 function isoDate(d: Date): string {
@@ -45,16 +53,28 @@ function toParty(json: Prisma.JsonValue | null): PartyView {
     city: p.city ?? '',
     postal: p.postal || undefined,
     country: p.country ?? '',
+    logoUrl: p.logoUrl || undefined,
   };
 }
 
-function toLineItem(item: InvoiceRow['items'][number]): LineItemView {
-  return {
-    id: item.id,
-    description: item.description,
-    qty: Number(item.quantity),
-    price: Number(item.unitPrice),
-  };
+/** Parse a schedule's `itemsSnapshot` JSON into line-item views. */
+export function snapshotItems(
+  json: Prisma.JsonValue | null | undefined,
+): LineItemView[] {
+  if (!Array.isArray(json)) return [];
+  return json.map((raw, i) => {
+    const it = (raw ?? {}) as {
+      description?: string;
+      qty?: number;
+      price?: number;
+    };
+    return {
+      id: `snap-${i}`,
+      description: it.description ?? '',
+      qty: Number(it.qty ?? 0),
+      price: Number(it.price ?? 0),
+    };
+  });
 }
 
 /** "overdue" is derived (unpaid + past due), never stored. */
@@ -77,7 +97,9 @@ export function toInvoiceView(
     customerName: to.name,
     customerEmail: to.email,
     amount: Number(inv.totalAmount),
-    description: inv.label ?? inv.items[0]?.description ?? '',
+    // Siblings/scheduled invoices carry a label; one-time invoices have none and
+    // don't surface a description in the UI (the table doesn't show it).
+    description: inv.label ?? '',
     status: deriveStatus(inv.status, inv.dueDate),
     dueDate: isoDate(inv.dueDate),
     createdAt: inv.createdAt.toISOString(),
@@ -87,7 +109,9 @@ export function toInvoiceView(
       ? inv.emailReceivedAt.toISOString()
       : null,
     emailReadAt: inv.emailReadAt ? inv.emailReadAt.toISOString() : null,
-    emailClickedAt: inv.emailClickedAt ? inv.emailClickedAt.toISOString() : null,
+    emailClickedAt: inv.emailClickedAt
+      ? inv.emailClickedAt.toISOString()
+      : null,
     ...(billingSchedule ? { billingSchedule } : {}),
   };
 }
@@ -144,29 +168,37 @@ function toBillingScheduleView(row: ScheduleRow): BillingScheduleView {
 }
 
 export function toInvoiceDetail(inv: DetailRow): InvoiceDetailView {
-  let billingSchedule:
-    | (BillingScheduleView & { invoices: InvoiceView[] })
-    | null = null;
-  let ownSchedule: BillingScheduleView | undefined;
-
-  if (inv.billingSchedule) {
-    ownSchedule = toBillingScheduleView(inv.billingSchedule);
-    billingSchedule = {
-      ...ownSchedule,
-      invoices: inv.billingSchedule.invoices.map((s) => toInvoiceView(s)),
-    };
-  }
+  // Every invoice has a schedule: the order's items + totals live there, and
+  // this invoice bills a slice of it (the full total for one-time). A `one_time`
+  // schedule is an implementation detail (single invoice = the whole order), so
+  // it's NOT surfaced as a payment plan — `amountDue` and `billingSchedule` stay
+  // null, exactly as a standalone invoice looked before this refactor.
+  const sched = inv.billingSchedule;
+  const ownSchedule = toBillingScheduleView(sched);
+  const scheduled = sched.type !== 'one_time';
 
   return {
-    invoice: toInvoiceView(inv, ownSchedule),
+    invoice: toInvoiceView(inv, scheduled ? ownSchedule : undefined),
     from: toParty(inv.billFromSnapshot),
     to: toParty(inv.billToSnapshot),
-    items: inv.items.map(toLineItem),
-    discountPct: Number(inv.discountPct),
-    subtotal: Number(inv.subtotalAmount),
-    discountAmount: Number(inv.discountAmount),
-    total: Number(inv.totalAmount),
+    items: snapshotItems(sched.itemsSnapshot),
+    discountPct: Number(sched.discountPct),
+    subtotal: Number(sched.subtotalAmount),
+    discountAmount: Number(sched.discountAmount),
+    total: Number(sched.total),
+    amountDue: scheduled
+      ? {
+          label: inv.label ?? '',
+          amount: Number(inv.totalAmount),
+          dueDate: isoDate(inv.dueDate),
+        }
+      : null,
     notes: inv.notes ?? '',
-    billingSchedule,
+    billingSchedule: scheduled
+      ? {
+          ...ownSchedule,
+          invoices: sched.invoices.map((s) => toInvoiceView(s)),
+        }
+      : null,
   };
 }

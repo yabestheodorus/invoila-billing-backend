@@ -16,8 +16,17 @@ import { ResendService } from '../common/resend/resend.service';
 import type { InvoiceEmailData } from '../common/resend/invoice-email.template';
 import { MidtransAccountService } from '../midtrans-account/midtrans-account.service';
 import type { CreateInvoiceDto } from './invoice.schema';
-import { toInvoiceDetail, toInvoiceView } from './invoice.mapper';
-import type { InvoiceListFilter, InvoiceSummaryView } from './invoice.view';
+import {
+  invoiceDetailInclude,
+  snapshotItems,
+  toInvoiceDetail,
+  toInvoiceView,
+} from './invoice.mapper';
+import type {
+  InvoiceDetailView,
+  InvoiceListFilter,
+  InvoiceSummaryView,
+} from './invoice.view';
 import {
   buildScheduleData,
   computePortions,
@@ -52,9 +61,11 @@ function formatEmailDate(d: Date): string {
  * authenticate, validate, and delegate here.
  *
  * Totals are computed server-side (never trusted from the client) and billing
- * parties are snapshotted onto each invoice. A non-one-time schedule becomes a
- * `billing_schedules` row that owns N child invoices (one per installment /
- * deposit-balance term); each child carries its portion as a single line item.
+ * parties are snapshotted onto each invoice. EVERY invoice belongs to a
+ * `billing_schedules` row — the order, which holds the line items (JSON) and the
+ * subtotal/discount/total. A one-time invoice is a `one_time` schedule with a
+ * single invoice; recurring/installments/deposit-balance own N invoices, each
+ * billing its portion (`totalAmount`).
  */
 @Injectable()
 export class InvoiceService {
@@ -73,6 +84,7 @@ export class InvoiceService {
       dto.customerId,
       dto.to,
     );
+
     const snapshots = {
       billFromSnapshot: dto.from as Prisma.InputJsonValue,
       billToSnapshot: dto.to as Prisma.InputJsonValue,
@@ -85,85 +97,60 @@ export class InvoiceService {
     // Everything runs in one transaction so the invoice number is allocated
     // atomically with the row(s) it belongs to: a rollback also rolls back the
     // counter bump, so a failed create never leaves a gap.
-    return this.prisma.$transaction(async (tx) => {
-      const invoiceNumber = await this.nextInvoiceNumber(tx, userId);
+    return this.prisma.$transaction(
+      async (tx) => {
+        const invoiceNumber = await this.nextInvoiceNumber(tx, userId);
 
-      // One-time → a single standalone invoice with the full line items.
-      if (dto.schedule.type === 'one_time') {
-        const invoice = await tx.invoice.create({
-          data: {
-            userId,
-            customer: { connect: { id: customerId } },
-            invoiceNumber,
-            dueDate: new Date(dto.meta.dueDate),
-            subtotalAmount: BigInt(subtotal),
-            discountPct: dto.discountPct,
-            discountAmount: BigInt(discountAmount),
-            totalAmount: BigInt(total),
-            ...snapshots,
-            items: {
-              create: dto.items.map((item, index) => ({
-                description: item.description,
-                quantity: item.qty,
-                unitPrice: BigInt(item.price),
-                amount: BigInt(item.qty * item.price),
-                sortOrder: index,
-              })),
-            },
-          },
-          include: this.detailInclude,
-        });
-        return [invoice];
-      }
-
-      // Scheduled → one billing_schedules row owning N child invoices, each
-      // numbered "{invoiceNumber}-{seq}".
-      const portions = computePortions(
-        dto.schedule,
-        total,
-        new Date(dto.meta.dueDate),
-      );
-
-      const schedule = await tx.billingSchedule.create({
-        data: buildScheduleData(dto.schedule, userId, total),
-      });
-
-      const createChild = (p: Portion) =>
-        tx.invoice.create({
-          data: {
-            userId,
-            customer: { connect: { id: customerId } },
-            billingSchedule: { connect: { id: schedule.id } },
-            invoiceNumber: `${invoiceNumber}-${p.seq}`,
-            seq: p.seq,
-            label: p.label,
-            dueDate: p.dueDate,
-            subtotalAmount: BigInt(p.amount),
-            discountPct: 0,
-            discountAmount: BigInt(0),
-            totalAmount: BigInt(p.amount),
-            ...snapshots,
-            items: {
-              create: [
-                {
-                  description: p.label,
-                  quantity: 1,
-                  unitPrice: BigInt(p.amount),
-                  amount: BigInt(p.amount),
-                  sortOrder: 0,
-                },
-              ],
-            },
-          },
-          include: this.detailInclude,
+        // The order is the billing schedule: it holds the line items (JSON) and
+        // the subtotal/discount/total. EVERY invoice belongs to one — a one-time
+        // invoice is just a `one_time` schedule with a single invoice.
+        const schedule = await tx.billingSchedule.create({
+          data: buildScheduleData(dto, userId, {
+            subtotal,
+            discountAmount,
+            total,
+          }),
         });
 
-      const created: Awaited<ReturnType<typeof createChild>>[] = [];
-      for (const p of portions) {
-        created.push(await createChild(p));
-      }
-      return created;
-    });
+        // One invoice per portion. One-time = a single portion billing the full
+        // total (no `-seq` suffix, no label); scheduled children are numbered
+        // "{invoiceNumber}-{seq}" and carry their label/seq.
+        const portions = computePortions(
+          dto.schedule,
+          total,
+          new Date(dto.meta.dueDate),
+        );
+        const oneTime = dto.schedule.type === 'one_time';
+
+        const createOne = (p: Portion) =>
+          tx.invoice.create({
+            data: {
+              userId,
+              customer: { connect: { id: customerId } },
+              billingSchedule: { connect: { id: schedule.id } },
+              invoiceNumber: oneTime
+                ? invoiceNumber
+                : `${invoiceNumber}-${p.seq}`,
+              seq: oneTime ? null : p.seq,
+              label: oneTime ? null : p.label,
+              dueDate: p.dueDate,
+              totalAmount: BigInt(p.amount),
+              ...snapshots,
+            },
+            include: this.detailInclude,
+          });
+
+        const created: Awaited<ReturnType<typeof createOne>>[] = [];
+        for (const p of portions) {
+          created.push(await createOne(p));
+        }
+        return created;
+        // Generous timeout: the backend and DB can be far apart (cross-region),
+        // and a scheduled invoice does several sequential writes in this one
+        // transaction. The 5s default isn't enough over a high-latency link.
+      },
+      { timeout: 20_000, maxWait: 10_000 },
+    );
   }
 
   /**
@@ -186,7 +173,6 @@ export class InvoiceService {
         orderBy: { createdAt: 'desc' },
         skip: opts.skip,
         take: opts.limit,
-        include: { items: { orderBy: { sortOrder: 'asc' } } },
       }),
       this.prisma.invoice.count({ where }),
     ]);
@@ -270,17 +256,7 @@ export class InvoiceService {
   async findOne(userId: string, id: string) {
     const invoice = await this.prisma.invoice.findFirst({
       where: { id, userId },
-      include: {
-        items: { orderBy: { sortOrder: 'asc' } },
-        billingSchedule: {
-          include: {
-            invoices: {
-              include: { items: { orderBy: { sortOrder: 'asc' } } },
-              orderBy: { seq: 'asc' },
-            },
-          },
-        },
-      },
+      include: invoiceDetailInclude,
     });
     if (!invoice) {
       throw new NotFoundException(`Invoice ${id} not found`);
@@ -291,18 +267,20 @@ export class InvoiceService {
   /**
    * Public read for the customer pay page — looked up by opaque `payToken`
    * alone (no user scoping, never the internal id), since the payer follows a
-   * shared link and isn't authenticated. Returns the same list view model the
-   * table uses.
+   * shared link and isn't authenticated. Returns the full detail (parties,
+   * items, totals, `amountDue`) so the pay page renders the same document.
+   * The sibling list is dropped — a public endpoint must not expose other
+   * invoices' pay tokens.
    */
-  async findForPayment(payToken: string) {
+  async findForPayment(payToken: string): Promise<InvoiceDetailView> {
     const invoice = await this.prisma.invoice.findUnique({
       where: { payToken },
-      include: { items: { orderBy: { sortOrder: 'asc' } } },
+      include: invoiceDetailInclude,
     });
     if (!invoice) {
       throw new NotFoundException('Invoice not found');
     }
-    return toInvoiceView(invoice);
+    return { ...toInvoiceDetail(invoice), billingSchedule: null };
   }
 
   /**
@@ -355,7 +333,7 @@ export class InvoiceService {
   async sendInvoiceEmail(userId: string, id: string) {
     const invoice = await this.prisma.invoice.findFirst({
       where: { id, userId },
-      include: { items: { orderBy: { sortOrder: 'asc' } } },
+      include: { billingSchedule: true },
     });
     if (!invoice) {
       throw new NotFoundException(`Invoice ${id} not found`);
@@ -369,17 +347,20 @@ export class InvoiceService {
       );
     }
 
+    // Order line items + totals live on the schedule; this invoice bills its
+    // slice (`totalAmount`).
+    const order = invoice.billingSchedule;
     const appUrl = process.env.PUBLIC_APP_URL ?? 'http://localhost:3000';
     const data: InvoiceEmailData = {
       invoiceNumber: invoice.invoiceNumber,
       from: toEmailParty(from),
       to: toEmailParty(to),
-      items: invoice.items.map((it) => ({
+      items: snapshotItems(order.itemsSnapshot).map((it) => ({
         description: it.description,
-        amount: Number(it.amount),
+        amount: it.qty * it.price,
       })),
-      discountPct: Number(invoice.discountPct),
-      discountAmount: Number(invoice.discountAmount),
+      discountPct: Number(order.discountPct),
+      discountAmount: Number(order.discountAmount),
       total: Number(invoice.totalAmount),
       dueDate: formatEmailDate(invoice.dueDate),
       message: invoice.emailMessage ?? undefined,
@@ -436,7 +417,6 @@ export class InvoiceService {
   // --- internals ----------------------------------------------------------
 
   private readonly detailInclude = {
-    items: { orderBy: { sortOrder: 'asc' } },
     billingSchedule: true,
     payments: true,
   } satisfies Prisma.InvoiceInclude;

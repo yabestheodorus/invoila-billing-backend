@@ -25,7 +25,10 @@ model Invoice {
   userId            String  @map("user_id") @db.Uuid
   businessProfileId String? @map("business_profile_id") @db.Uuid
   customerId        String? @map("customer_id") @db.Uuid
-  billingScheduleId String? @map("billing_schedule_id") @db.Uuid
+  // Every invoice belongs to a billing schedule (one-time = a `one_time`
+  // schedule with a single invoice). The schedule is the single source of truth
+  // for the order: its line items (JSON) and subtotal/discount/total.
+  billingScheduleId String  @map("billing_schedule_id") @db.Uuid
 
   // Server-assigned (never client-supplied): BusinessProfile.invoicePrefix +
   // an incrementing per-user counter, e.g. "INV-0001". Unique per user, not
@@ -48,10 +51,10 @@ model Invoice {
   issuedDate DateTime @map("issued_date") @db.Date
   dueDate    DateTime @map("due_date") @db.Date
 
-  subtotalAmount BigInt  @default(0) @map("subtotal_amount")
-  discountPct    Decimal @default(0) @map("discount_pct") @db.Decimal(5, 2)
-  discountAmount BigInt  @default(0) @map("discount_amount")
-  totalAmount    BigInt  @default(0) @map("total_amount")
+  // What THIS invoice bills: the full order total for one-time, or the portion
+  // (installment / term / cycle) for a scheduled child. Order subtotal/discount
+  // live on the billing schedule.
+  totalAmount BigInt @default(0) @map("total_amount")
 
   notes String? @db.Text
 
@@ -75,11 +78,10 @@ model Invoice {
   createdAt DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
   updatedAt DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamp(6)
 
-  items           InvoiceItem[]
   payments        Payment[]
   emailLogs       EmailLog[]
   activities      Activity[]
-  billingSchedule BillingSchedule? @relation(fields: [billingScheduleId], references: [id])
+  billingSchedule BillingSchedule  @relation(fields: [billingScheduleId], references: [id])
   customer        Customer?        @relation(fields: [customerId], references: [id])
   businessProfile BusinessProfile? @relation(fields: [businessProfileId], references: [id])
 
@@ -93,28 +95,19 @@ model Invoice {
   @@map("invoices")
 }
 
-model InvoiceItem {
-  id          String   @id @default(uuid()) @db.Uuid
-  invoiceId   String   @map("invoice_id") @db.Uuid
-  description String   @db.Text
-  quantity    Decimal  @default(1) @db.Decimal(12, 3)
-  unitPrice   BigInt   @default(0) @map("unit_price")
-  amount      BigInt   @default(0)
-  sortOrder   Int      @default(0) @map("sort_order")
-  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamp(6)
-
-  invoice Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
-
-  @@index([invoiceId])
-  @@index([invoiceId, sortOrder])
-  @@map("invoice_items")
-}
-
 model BillingSchedule {
   id     String @id @default(uuid()) @db.Uuid
   userId String @map("user_id") @db.Uuid
   type   String @db.VarChar(50) // 'recurring' | 'installments' | 'deposit_balance'
   total  BigInt
+
+  // Original order snapshot: the products + totals the schedule was created from.
+  // Each child invoice only bills a portion, so the full breakdown is kept here
+  // to render on every child invoice's document.
+  subtotalAmount BigInt  @default(0) @map("subtotal_amount")
+  discountPct    Decimal @default(0) @map("discount_pct") @db.Decimal(5, 2)
+  discountAmount BigInt  @default(0) @map("discount_amount")
+  itemsSnapshot  Json?   @map("items_snapshot")
 
   recurRepeat String?   @map("recur_repeat") @db.VarChar(20) // 'weekly' | 'monthly' | 'yearly'
   recurUntil  DateTime? @map("recur_until") @db.Date

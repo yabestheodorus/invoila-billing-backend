@@ -11,7 +11,10 @@ export class BillingScheduleService {
 
   findAll(userId: string) {
     return this.prisma.billingSchedule.findMany({
-      where: { userId },
+      // Every invoice now has a schedule; the `one_time` ones are just the
+      // single-invoice wrapper, not a multi-invoice plan — exclude them so this
+      // only returns real recurring/installment/deposit-balance schedules.
+      where: { userId, type: { not: 'one_time' } },
       orderBy: { createdAt: 'desc' },
     });
   }

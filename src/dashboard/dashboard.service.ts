@@ -26,7 +26,6 @@ export class DashboardService {
         where: { userId },
         orderBy: { createdAt: 'desc' },
         take: RECENT_INVOICES_LIMIT,
-        include: { items: { orderBy: { sortOrder: 'asc' } } },
       }),
       this.prisma.activity.findMany({
         where: { userId },

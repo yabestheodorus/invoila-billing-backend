@@ -101,7 +101,7 @@ GET    /business-profile, POST /business-profile
 - **Payments are per-merchant.** The server key is encrypted with `CryptoService`
   (AES-256-GCM); credentials are validated against Midtrans on save. The notification
   webhook resolves the invoice owner first, then verifies the signature with that
-  owner's key. See `../midtrans-per-merchant.md`.
+  owner's key. See `../context/architecture.md` → Payments — Midtrans.
 - **Webhooks use the raw request body** (`rawBody: true` in `main.ts`) so Svix/Midtrans
   signatures verify over the exact received bytes.
 - **Money** is stored as integer minor units (BigInt) and serialized as strings.

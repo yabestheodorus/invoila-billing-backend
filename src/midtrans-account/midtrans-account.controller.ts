@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Post } from '@nestjs/common';
-import { CurrentUser, ZodValidationPipe } from '../common';
+import { CurrentUser, RateLimit, ZodValidationPipe } from '../common';
 import { MidtransAccountService } from './midtrans-account.service';
 import {
   midtransAccountSchema,
@@ -11,6 +11,7 @@ import {
  * global SupabaseAuthGuard). Reads return a MASKED view — the decrypted server
  * key never leaves the server.
  */
+@RateLimit()
 @Controller('/midtrans-account')
 export class MidtransAccountController {
   constructor(private readonly midtransAccount: MidtransAccountService) {}

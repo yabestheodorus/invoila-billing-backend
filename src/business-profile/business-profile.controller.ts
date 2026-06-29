@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Post } from '@nestjs/common';
-import { CurrentUser, ZodValidationPipe } from '../common';
+import { CurrentUser, RateLimit, ZodValidationPipe } from '../common';
 import { BusinessProfileService } from './business-profile.service';
 import {
   businessProfileSchema,
@@ -7,6 +7,7 @@ import {
 } from './business-profile.schema';
 
 /** Business-profile endpoints (protected by the global SupabaseAuthGuard). */
+@RateLimit()
 @Controller('/business-profile')
 export class BusinessProfileController {
   constructor(

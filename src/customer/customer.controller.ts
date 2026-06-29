@@ -1,9 +1,10 @@
 import { Body, Controller, Get, Param, Post } from '@nestjs/common';
-import { CurrentUser, ZodValidationPipe } from '../common';
+import { CurrentUser, RateLimit, ZodValidationPipe } from '../common';
 import { CustomerService } from './customer.service';
 import { createCustomerSchema, type CreateCustomerDto } from './customer.schema';
 
 /** Customer endpoints (protected by the global SupabaseAuthGuard). */
+@RateLimit()
 @Controller('/customers')
 export class CustomerController {
   constructor(private readonly customerService: CustomerService) {}

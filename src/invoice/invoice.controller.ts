@@ -1,7 +1,9 @@
 import { Body, Controller, Get, Param, Post, Query } from '@nestjs/common';
 import {
   CurrentUser,
+  EmailRateLimit,
   Public,
+  RateLimit,
   ZodValidationPipe,
   parsePagination,
   type PaginationQuery,
@@ -25,6 +27,7 @@ function parseStatus(raw?: string): InvoiceListFilter {
  * authenticated user. Bodies are validated by `ZodValidationPipe` before any
  * handler runs; persistence and processing live in {@link InvoiceService}.
  */
+@RateLimit()
 @Controller('/invoices')
 export class InvoiceController {
   constructor(
@@ -74,7 +77,12 @@ export class InvoiceController {
     return this.invoiceService.findOne(userId, id);
   }
 
-  /** Email the invoice to its customer, then log the "sent" activity. */
+  /**
+   * Email the invoice to its customer, then log the "sent" activity. Throttled by
+   * a stricter token-bucket limiter (burst 5, then 1/sec per user) on top of the
+   * controller-wide general limit, since each call sends a real email.
+   */
+  @EmailRateLimit()
   @Post('/:id/send-email')
   async sendEmail(@CurrentUser('id') userId: string, @Param('id') id: string) {
     const result = await this.invoiceService.sendInvoiceEmail(userId, id);
